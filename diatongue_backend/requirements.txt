@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+python-multipart
+pillow
+tensorflow
+numpy
+pymongo
+passlib[bcrypt]
+python-jose[cryptography]
+email-validator
+python-dotenv
