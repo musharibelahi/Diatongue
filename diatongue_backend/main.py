@@ -10,10 +10,15 @@ from typing import List, Optional
 from openai import OpenAI
 import numpy as np
 import tensorflow as tf
+try:
+    import tflite_runtime.interpreter as tflite
+except ImportError:
+    import tensorflow.lite as tflite
 import io
 import os
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
+from pathlib import Path
 
 load_dotenv()
 
@@ -34,7 +39,8 @@ MONGODB_URL = os.getenv("MONGODB_URL", "mongodb://localhost:27017")
 DATABASE_NAME = os.getenv("DATABASE_NAME", "diatongue_db")
 JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "your_super_secret_key_12345")
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 MAX_PASSWORD_BYTES = 72
 
 # ----------------------------
@@ -47,12 +53,15 @@ users_collection = db["users"]
 scans_collection = db["scans"]
 reports_collection = db["reports"]
 
-openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
+llm_client = OpenAI(
+    api_key=GROQ_API_KEY,
+    base_url="https://api.groq.com/openai/v1",
+) if GROQ_API_KEY else None
 
 # ----------------------------
 # PASSWORD + TOKEN
 # ----------------------------
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 
 def validate_password_length(password: str):
@@ -140,13 +149,35 @@ class ChatRequest(BaseModel):
 # ----------------------------
 # LOAD MODEL
 # ----------------------------
-MODEL_PATH = r"C:\Users\GNG\diatongue_app\assets\models\DiaTongue_Model.tflite"
+BASE_DIR = Path(__file__).resolve().parent.parent
+MODEL_DIR = BASE_DIR / "ai-services" / "model"
+TFLITE_MODEL_PATH = MODEL_DIR / "DiaTongue_Model.tflite"
+KERAS_MODEL_PATH = MODEL_DIR / "diatongue_model.keras"
+H5_MODEL_PATH = MODEL_DIR / "diatongue_model.h5"
 
-interpreter = tf.lite.Interpreter(model_path=MODEL_PATH)
-interpreter.allocate_tensors()
+interpreter = None
+keras_model = None
+input_details = None
+output_details = None
+MODEL_BACKEND = None
 
-input_details = interpreter.get_input_details()
-output_details = interpreter.get_output_details()
+if TFLITE_MODEL_PATH.exists():
+    interpreter = tflite.Interpreter(model_path=str(TFLITE_MODEL_PATH))
+    interpreter.allocate_tensors()
+    input_details = interpreter.get_input_details()
+    output_details = interpreter.get_output_details()
+    MODEL_BACKEND = "tflite"
+elif KERAS_MODEL_PATH.exists():
+    keras_model = tf.keras.models.load_model(str(KERAS_MODEL_PATH))
+    MODEL_BACKEND = "keras"
+elif H5_MODEL_PATH.exists():
+    keras_model = tf.keras.models.load_model(str(H5_MODEL_PATH))
+    MODEL_BACKEND = "keras"
+else:
+    raise FileNotFoundError(
+        "No supported model file found. Expected one of: "
+        f"{TFLITE_MODEL_PATH}, {KERAS_MODEL_PATH}, {H5_MODEL_PATH}"
+    )
 
 
 def preprocess_image(image_bytes):
@@ -253,11 +284,14 @@ async def predict(
         image_bytes = await file.read()
         input_data = preprocess_image(image_bytes)
 
-        interpreter.set_tensor(input_details[0]["index"], input_data)
-        interpreter.invoke()
-
-        output = interpreter.get_tensor(output_details[0]["index"])
-        prob = float(output[0][0])
+        if MODEL_BACKEND == "tflite":
+            interpreter.set_tensor(input_details[0]["index"], input_data)
+            interpreter.invoke()
+            output = interpreter.get_tensor(output_details[0]["index"])
+            prob = float(output[0][0])
+        else:
+            output = keras_model.predict(input_data, verbose=0)
+            prob = float(output[0][0])
 
         prediction = "Non-Diabetic" if prob > 0.5 else "Diabetic"
         confidence = prob if prob > 0.5 else (1 - prob)
@@ -271,7 +305,6 @@ async def predict(
         }
 
         scan_result = scans_collection.insert_one(scan_doc)
-
         return {
             "prediction": prediction,
             "confidence": round(confidence * 100, 2),
@@ -333,10 +366,10 @@ def get_latest_scan(current_user=Depends(get_current_user)):
 # ----------------------------
 @app.post("/chat")
 def chat_with_ai(data: ChatRequest, current_user=Depends(get_current_user)):
-    if not openai_client:
+    if not llm_client:
         raise HTTPException(
             status_code=500,
-            detail="OPENAI_API_KEY is missing in backend environment"
+            detail="GROQ_API_KEY is missing in backend environment"
         )
 
     if not data.messages:
@@ -377,16 +410,20 @@ Now write the assistant's next reply only.
 """.strip()
 
     try:
-        response = openai_client.responses.create(
-            model="gpt-5-mini",
-            instructions=instructions,
-            input=input_text,
+        response = llm_client.chat.completions.create(
+            model=GROQ_MODEL,
+            messages=[
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": input_text},
+            ],
+            temperature=0.3,
         )
 
-        reply = response.output_text.strip()
+        reply = response.choices[0].message.content.strip() if response.choices and response.choices[0].message and response.choices[0].message.content else "I'm sorry, I couldn't generate a response right now."
 
         return {
-            "reply": reply
+            "reply": reply,
+            "model": GROQ_MODEL,
         }
 
     except Exception as e:
