@@ -1,0 +1,42 @@
+{
+  "class_names": [
+    "diabetic",
+    "non_diabetic"
+  ],
+  "label_0": "diabetic",
+  "label_1": "non_diabetic",
+  "recommended_threshold_for_non_diabetic": 0.9100000000000005,
+  "val_metrics_at_recommended_threshold": {
+    "threshold": 0.9100000000000005,
+    "accuracy": 0.9521640091116174,
+    "balanced_accuracy": 0.9518417434059753,
+    "macro_f1": 0.951968614701699,
+    "diabetic_recall": 0.9466019417475728,
+    "non_diabetic_recall": 0.9570815450643777,
+    "diabetic_precision": 0.9512195121951219,
+    "non_diabetic_precision": 0.9529914529914529,
+    "f1_diabetic": 0.9489051094890512,
+    "f1_non_diabetic": 0.9550321199143469,
+    "tp_non_diabetic": 223,
+    "tn_diabetic": 195,
+    "fp_non_diabetic": 11,
+    "fn_non_diabetic": 10
+  },
+  "test_metrics_at_recommended_threshold": {
+    "threshold": 0.9100000000000005,
+    "accuracy": 0.920814479638009,
+    "balanced_accuracy": 0.9209271250899373,
+    "macro_f1": 0.9205603397367759,
+    "diabetic_recall": 0.9227053140096618,
+    "non_diabetic_recall": 0.9191489361702128,
+    "diabetic_precision": 0.9095238095238095,
+    "non_diabetic_precision": 0.9310344827586207,
+    "f1_diabetic": 0.9160671462829736,
+    "f1_non_diabetic": 0.9250535331905781,
+    "tp_non_diabetic": 216,
+    "tn_diabetic": 191,
+    "fp_non_diabetic": 16,
+    "fn_non_diabetic": 19
+  },
+  "input_note": "Model expects raw RGB image tensor shaped [1,224,224,3]. Rescaling(1/255) is inside the model."
+}

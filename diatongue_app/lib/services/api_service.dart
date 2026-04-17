@@ -4,8 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user_model.dart';
 
 class ApiService {
-  // Android emulator ke liye localhost ka alternative
-  static const String baseUrl = "http://127.0.0.1:8000";
+  static const String baseUrl = "http://10.0.2.2:8000";
 
   static Future<UserModel> signup({
     required String firstName,
@@ -214,6 +213,54 @@ class ApiService {
     try {
       final data = jsonDecode(body);
       throw Exception(data["detail"] ?? "Prediction failed");
+    } catch (_) {
+      throw Exception(body);
+    }
+  }
+
+  static Future<Map<String, dynamic>> saveScanResult({
+    required String result,
+    required double confidence,
+    double? rawProbability,
+    double? tongueScore,
+    double? classifierScore,
+  }) async {
+    final token = await getToken();
+
+    if (token == null) {
+      throw Exception("No token found");
+    }
+
+    final url = Uri.parse("$baseUrl/scans/save");
+
+    final response = await http.post(
+      url,
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer $token",
+      },
+      body: jsonEncode({
+        "result": result,
+        "confidence": confidence,
+        "rawProbability": rawProbability,
+        "tongueScore": tongueScore,
+        "classifierScore": classifierScore,
+      }),
+    );
+
+    final body = response.body.trim();
+
+    if (response.statusCode == 200) {
+      return jsonDecode(body);
+    }
+
+    if (body.isEmpty) {
+      throw Exception("Failed to save scan result");
+    }
+
+    try {
+      final data = jsonDecode(body);
+      throw Exception(data["detail"] ?? "Failed to save scan result");
     } catch (_) {
       throw Exception(body);
     }

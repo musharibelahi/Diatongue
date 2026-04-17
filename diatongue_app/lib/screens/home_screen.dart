@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../services/api_service.dart';
@@ -23,11 +24,39 @@ class _HomeScreenState extends State<HomeScreen> {
   Map<String, dynamic>? latestScan;
   bool isLatestScanLoading = true;
   String latestScanError = "";
+  Timer? _greetingTimer;
 
   @override
   void initState() {
     super.initState();
     fetchLatestScan();
+    _startGreetingTimer();
+  }
+
+  @override
+  void dispose() {
+    _greetingTimer?.cancel();
+    super.dispose();
+  }
+
+  void _startGreetingTimer() {
+    _greetingTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) {
+        setState(() {});
+      }
+    });
+  }
+
+  String getGreeting() {
+    final hour = DateTime.now().hour;
+
+    if (hour < 12) {
+      return "Good morning";
+    } else if (hour < 17) {
+      return "Good afternoon";
+    } else {
+      return "Good evening";
+    }
   }
 
   Future<void> fetchLatestScan() async {
@@ -275,7 +304,7 @@ class _HomeScreenState extends State<HomeScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  "Good afternoon, ${widget.userName}",
+                  "${getGreeting()}, ${widget.userName}",
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 28,

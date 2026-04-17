@@ -1,7 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import '../services/api_service.dart';
+import 'package:image/image.dart' as img;
+import '../services/model_service.dart';
 
 class ScanScreen extends StatefulWidget {
   const ScanScreen({super.key});
@@ -11,17 +12,48 @@ class ScanScreen extends StatefulWidget {
 }
 
 class _ScanScreenState extends State<ScanScreen> {
+  static const double detectorThreshold = 0.50;
+  static const double classifierThreshold = 0.91;
+
+  final ImagePicker picker = ImagePicker();
+
   File? _imageFile;
   bool _loading = false;
+  bool _modelsReady = false;
+  String? _modelError;
 
-  double? _confidencePercent;
   String? _resultText;
   String? _errorText;
+  double? _confidencePercent;
 
-  final picker = ImagePicker();
+  double? _tongueProb;
+  double? _classifierProb;
 
-  bool get _isNonDiabetic =>
-      (_resultText ?? "").toLowerCase() == "non-diabetic";
+  bool get _isNoTongue => _resultText == "No Tongue Detected";
+  bool get _isNonDiabetic => _resultText == "Non-Diabetic";
+
+  @override
+  void initState() {
+    super.initState();
+    _prepareModels();
+  }
+
+  Future<void> _prepareModels() async {
+    try {
+      await ensureModelsLoaded();
+      if (!mounted) return;
+      setState(() {
+        _modelsReady = true;
+        _modelError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _modelsReady = false;
+        _modelError = "Model load error: $e";
+      });
+    }
+  }
 
   Future<void> pickFromGallery() async {
     final XFile? picked = await picker.pickImage(source: ImageSource.gallery);
@@ -31,9 +63,11 @@ class _ScanScreenState extends State<ScanScreen> {
 
     setState(() {
       _imageFile = file;
-      _confidencePercent = null;
       _resultText = null;
       _errorText = null;
+      _confidencePercent = null;
+      _tongueProb = null;
+      _classifierProb = null;
     });
 
     await _predict(file);
@@ -47,50 +81,117 @@ class _ScanScreenState extends State<ScanScreen> {
 
     setState(() {
       _imageFile = file;
-      _confidencePercent = null;
       _resultText = null;
       _errorText = null;
+      _confidencePercent = null;
+      _tongueProb = null;
+      _classifierProb = null;
     });
 
     await _predict(file);
   }
 
+  List<List<List<List<double>>>> _imageToInput(img.Image image) {
+    const int w = 224;
+    const int h = 224;
+
+    final resized = img.copyResize(image, width: w, height: h);
+
+    return [
+      List.generate(h, (y) {
+        return List.generate(w, (x) {
+          final pixel = resized.getPixel(x, y);
+          return [
+            pixel.r.toDouble(),
+            pixel.g.toDouble(),
+            pixel.b.toDouble(),
+          ];
+        });
+      }),
+    ];
+  }
+
   Future<void> _predict(File file) async {
-    setState(() => _loading = true);
+    if (!_modelsReady) {
+      await _prepareModels();
+      if (!_modelsReady) return;
+    }
+
+    setState(() {
+      _loading = true;
+      _resultText = null;
+      _errorText = null;
+      _confidencePercent = null;
+      _tongueProb = null;
+      _classifierProb = null;
+    });
 
     try {
-      final data = await ApiService.predictScan(file.path);
+      final bytes = await file.readAsBytes();
+      final decoded = img.decodeImage(bytes);
 
-      if (!mounted) return;
+      if (decoded == null) {
+        setState(() {
+          _loading = false;
+          _errorText = "Could not read image.";
+        });
+        return;
+      }
+
+      final inputTensor = _imageToInput(decoded);
+
+      // Stage 1: Tongue Detector
+      final detectorOutput = List.generate(1, (_) => List.filled(1, 0.0));
+      detectorInterpreter!.run(inputTensor, detectorOutput);
+
+      final double tongueProb = (detectorOutput[0][0] as num).toDouble();
+
+      if (tongueProb < detectorThreshold) {
+        setState(() {
+          _tongueProb = tongueProb;
+          _classifierProb = null;
+          _resultText = "No Tongue Detected";
+          _confidencePercent = ((1.0 - tongueProb).clamp(0.0, 1.0)) * 100.0;
+          _loading = false;
+        });
+        return;
+      }
+
+      // Stage 2: Diabetes Classifier
+      final classifierOutput = List.generate(1, (_) => List.filled(1, 0.0));
+      classifierInterpreter!.run(inputTensor, classifierOutput);
+
+      final double p = (classifierOutput[0][0] as num).toDouble();
+
+      final String label =
+          p >= classifierThreshold ? "Non-Diabetic" : "Diabetic";
+
+      final double conf = p >= classifierThreshold ? p : (1.0 - p);
 
       setState(() {
-        _resultText = data["prediction"]?.toString() ?? "Unknown";
-        _confidencePercent =
-            double.tryParse(data["confidence"]?.toString() ?? "0") ?? 0.0;
-        _errorText = null;
+        _tongueProb = tongueProb;
+        _classifierProb = p;
+        _resultText = label;
+        _confidencePercent = conf * 100.0;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
-
       setState(() {
         _loading = false;
-        _errorText = e.toString();
-        _resultText = null;
-        _confidencePercent = null;
+        _errorText = "Error: $e";
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(_errorText ?? "Prediction failed"),
-        ),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_errorText ?? "Prediction failed")),
+        );
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final confValue = (_confidencePercent ?? 0) / 100;
+    final confValue = (_confidencePercent ?? 0.0) / 100.0;
 
     return Scaffold(
       appBar: AppBar(
@@ -113,16 +214,47 @@ class _ScanScreenState extends State<ScanScreen> {
             children: [
               _buildInstructionCard(),
               const SizedBox(height: 14),
+
+              if (!_modelsReady) ...[
+                _buildModelLoadingCard(),
+                const SizedBox(height: 14),
+              ],
+
+              if (_modelError != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFEFEF),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: const Color(0xFFD64545).withOpacity(0.2),
+                    ),
+                  ),
+                  child: Text(
+                    _modelError!,
+                    style: const TextStyle(
+                      color: Color(0xFFD64545),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+
               _buildImageSection(),
               const SizedBox(height: 14),
+
               if (_loading) ...[
                 const LinearProgressIndicator(),
                 const SizedBox(height: 12),
               ],
+
               if (_resultText != null && _confidencePercent != null) ...[
                 _buildResultCard(confValue),
                 const SizedBox(height: 14),
               ],
+
               if (_errorText != null) ...[
                 Container(
                   width: double.infinity,
@@ -130,7 +262,9 @@ class _ScanScreenState extends State<ScanScreen> {
                   decoration: BoxDecoration(
                     color: const Color(0xFFFFEFEF),
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFFD64545).withOpacity(0.2)),
+                    border: Border.all(
+                      color: const Color(0xFFD64545).withOpacity(0.2),
+                    ),
                   ),
                   child: Text(
                     _errorText!,
@@ -142,13 +276,14 @@ class _ScanScreenState extends State<ScanScreen> {
                 ),
                 const SizedBox(height: 14),
               ],
+
               Row(
                 children: [
                   Expanded(
                     child: _buildActionButton(
                       icon: Icons.photo_library_outlined,
                       label: "Gallery",
-                      onTap: _loading ? null : pickFromGallery,
+                      onTap: (_loading || !_modelsReady) ? null : pickFromGallery,
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -156,11 +291,12 @@ class _ScanScreenState extends State<ScanScreen> {
                     child: _buildActionButton(
                       icon: Icons.camera_alt_outlined,
                       label: "Camera",
-                      onTap: _loading ? null : pickFromCamera,
+                      onTap: (_loading || !_modelsReady) ? null : pickFromCamera,
                     ),
                   ),
                 ],
               ),
+
               const SizedBox(height: 16),
               _buildTipsCard(),
             ],
@@ -196,6 +332,35 @@ class _ScanScreenState extends State<ScanScreen> {
               style: TextStyle(fontSize: 13.5, height: 1.4),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildModelLoadingCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: const Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            "Preparing AI models...",
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
+          SizedBox(height: 10),
+          LinearProgressIndicator(),
         ],
       ),
     );
@@ -250,11 +415,23 @@ class _ScanScreenState extends State<ScanScreen> {
   }
 
   Widget _buildResultCard(double conf) {
-    final bool isGood = _isNonDiabetic;
-    final Color cardColor =
-        isGood ? const Color(0xFFEAF8EE) : const Color(0xFFFFEFEF);
-    final Color accentColor =
-        isGood ? const Color(0xFF2E9E5B) : const Color(0xFFD64545);
+    Color cardColor;
+    Color accentColor;
+    IconData icon;
+
+    if (_isNoTongue) {
+      cardColor = const Color(0xFFFFF4E8);
+      accentColor = const Color(0xFFE38B1A);
+      icon = Icons.info_outline;
+    } else if (_isNonDiabetic) {
+      cardColor = const Color(0xFFEAF8EE);
+      accentColor = const Color(0xFF2E9E5B);
+      icon = Icons.check_circle_outline;
+    } else {
+      cardColor = const Color(0xFFFFEFEF);
+      accentColor = const Color(0xFFD64545);
+      icon = Icons.warning_amber_rounded;
+    }
 
     return Container(
       width: double.infinity,
@@ -273,9 +450,7 @@ class _ScanScreenState extends State<ScanScreen> {
                 radius: 16,
                 backgroundColor: accentColor.withOpacity(0.12),
                 child: Icon(
-                  isGood
-                      ? Icons.check_circle_outline
-                      : Icons.warning_amber_rounded,
+                  icon,
                   color: accentColor,
                   size: 18,
                 ),
@@ -296,7 +471,10 @@ class _ScanScreenState extends State<ScanScreen> {
           const SizedBox(height: 14),
           Text(
             "Confidence: ${(_confidencePercent ?? 0).toStringAsFixed(1)}%",
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           const SizedBox(height: 8),
           ClipRRect(
@@ -308,6 +486,23 @@ class _ScanScreenState extends State<ScanScreen> {
               valueColor: AlwaysStoppedAnimation<Color>(accentColor),
             ),
           ),
+          const SizedBox(height: 10),
+          if (_tongueProb != null)
+            Text(
+              "Tongue score: ${(_tongueProb! * 100).toStringAsFixed(1)}%",
+              style: TextStyle(
+                fontSize: 12.5,
+                color: Colors.grey.shade700,
+              ),
+            ),
+          if (_classifierProb != null)
+            Text(
+              "Classifier score (Non-Diabetic): ${(_classifierProb! * 100).toStringAsFixed(1)}%",
+              style: TextStyle(
+                fontSize: 12.5,
+                color: Colors.grey.shade700,
+              ),
+            ),
         ],
       ),
     );
